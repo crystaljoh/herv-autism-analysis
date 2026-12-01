@@ -1,3 +1,4 @@
+#!/bin/bash
 par=$1
 chr=$2
 start=$3
