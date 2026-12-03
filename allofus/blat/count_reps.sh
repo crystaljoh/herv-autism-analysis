@@ -186,26 +186,35 @@ blat_herv ()
     if [ ! -f ${target_file} ]; then echo "Skipping blat because ${target_file} missing"; return 1; fi
     if [ $doblat = 1 ]
     then
-	local curr_pos=0
-	local end_pos=0
- 	read -r dummy chr_length < <(./twoBitInfo ${target_file} stdout)
-	query_length=$(awk '/^>/ { seqlen=0; next} {seqlen += length($0)} END {print seqlen}' hervs/${herv}) 
-	# echo "length of ${target_file} is ${chr_length}, length of query is ${query_length}"
-	local total_matches=0
-	while (( curr_pos < chr_length ))
-	do
-	      (( end_pos = curr_pos + chunk_length + query_length ))
-	      if (( end_pos > chr_length ))
-              then
-		  (( end_pos=chr_length ))
-              fi
-              ./blat -minIdentity=${minIdentity} -minScore=5500 -maxIntron=${maxIntron} ${target_file}:${chromosome}:${curr_pos}-${end_pos}  hervs/${herv} ${output_file} > /dev/null
-	      read -r matches dummy < <(wc -l ${output_file})
-	      (( total_matches += matches - 5 ))
-	      (( curr_pos += chunk_length ))
-	done
-	echo "total matches for ${chromosome} ${total_matches}"
+    	local curr_pos=0
+    	local end_pos=0
+     	read -r dummy chr_length < <(./twoBitInfo ${target_file} stdout)
+    	query_length=$(awk '/^>/ { seqlen=0; next} {seqlen += length($0)} END {print seqlen}' hervs/${herv}) 
+    	# echo "length of ${target_file} is ${chr_length}, length of query is ${query_length}"
+    	local total_matches=0
+        rm -f ${output_file}
+    	while (( curr_pos < chr_length ))
+    	do
+            (( end_pos = curr_pos + chunk_length + query_length ))
+    	    if (( end_pos > chr_length ))
+            then
+        		(( end_pos=chr_length ))
+            fi
+            tmpfile=$(mktemp)
+            ./blat -minIdentity=${minIdentity} -maxIntron=${maxIntron} ${target_file}:${chromosome}:${curr_pos}-${end_pos}  hervs/${herv} ${tmpfile} > /dev/null
+    	    # read -r matches dummy < <(wc -l ${tmpfile})
+    	    # (( total_matches += matches - 5 ))
+            awk -v OFS='\t' -v offset=${curr_pos} -f correct_positions.awk ${tmpfile} >> ${output_file}
+            rm ${tmpfile}
+    	    (( curr_pos += chunk_length ))
+    	done
+    	# echo "total matches for ${chromosome} ${total_matches}"
     fi
+    if [ $participant_id != "ref" ]
+	then
+        offsets_file="data/${participant_id}/fasta_${participant_id}_${chromosome}_${haplotype}_offsets.txt"	    
+        awk -v chromosome=${chromosome} -v header_lines_to_skip=0 -v participant_id=${participant_id} -v haplotype=${haplotype} -v threshold=${threshold} -v slack=${slack} -f find_matches_with_offsets.awk $offsets_file ${ref_output_dir}/${ref_output_file} ${output_file} >> ${logfile} 
+	fi	
 }
 
 delete_files ()
