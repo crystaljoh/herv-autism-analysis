@@ -99,7 +99,7 @@ What the table shows:
 - Possible explanation, not verified: BLAT ignores sequence fragments that occur too many times in the region it searches, so smaller regions let it find more copies of a common repeat like LINE-1.
 - Duplicate hits caused by chunk overlap appear at 250 kb and below. On chr22 they are all partial hits below the 90% threshold. `find_matches_with_offsets.awk` only reports full-length hits as insertions or deletions, so these duplicates don't affect the calls.
 
-**Chosen: `chunk_length=100000`.** The reference and the participants must use the same value.
+**First choice: `chunk_length=100000`. Later replaced by `chunk_length=5000000`; see "Restart at 5 Mb" below.** The reference and the participants must use the same value.
 
 ### Comparison with Duncan's original filter (`-minScore=5500`)
 
@@ -147,7 +147,7 @@ export chunk_length=100000 male=1 long_reads=1 doblat=1 delete_fasta=1 memlimit=
 nohup ./count_reps.sh ref > ref_wholegenome.log 2>&1 &
 ```
 
-Result: all 24 chromosomes processed. hg38 contains **3,927 full-length LINE-1 copies** (M19503, >90%), and the de-duplicated count is the same 3,927, so there are no duplicate full-length hits.
+Result (100 kb run): all 24 chromosomes processed. hg38 contains **3,927 full-length LINE-1 copies** (M19503, >90%), and the de-duplicated count is the same 3,927, so there are no duplicate full-length hits.
 
 ```bash
 cat output/ref/*.psl | awk '$1/$11>0.9 && ($17-$16)<2*$11' | wc -l
@@ -217,7 +217,8 @@ paste -d'\n' ids_ASD_females.txt ids_nonASD_females.txt | grep -v '^$' > run_fem
 Males run first, then females, 4 at a time. Memory is capped at 10 GB each, so the worst case is 40 of ~50 GiB.
 
 ```bash
-nohup sh -c 'export chunk_length=100000 long_reads=1 doblat=1 delete_fasta=1 memlimit=10000000; . ./all_chromosomes.sh; export male=1; xargs -n 1 -P 4 ./count_reps.sh < run_males.txt; . ./all_female_chromosomes.sh; export male=0; xargs -n 1 -P 4 ./count_reps.sh < run_females.txt' > participants.log 2>&1 &
+# current run (5 Mb): reference first, then males, then females
+nohup sh -c 'export chunk_length=5000000 long_reads=1 doblat=1 delete_fasta=1 memlimit=10000000; . ./all_chromosomes.sh; export male=1; ./count_reps.sh ref > ref_wholegenome.log 2>&1; xargs -n 1 -P 4 ./count_reps.sh < run_males.txt; . ./all_female_chromosomes.sh; export male=0; xargs -n 1 -P 4 ./count_reps.sh < run_females.txt' > participants.log 2>&1 &
 ```
 
 Monitoring (read-only):
@@ -251,9 +252,46 @@ Duncan's answers (December 13, 2026):
 3. Inferring sex: his notes mention `samtools idxstats` (per-chromosome read counts from the BAM index).
 4. Excluding other neurodevelopmental diagnoses: ask Prof. Forough.
 
+## Restart at 5 Mb (December 13, 2026)
+
+The first participant run used `chunk_length=100000`. The first batch of participants finished in about 2 h 10 min (4 at a time), and every one produced Match lines. But their BLAT output contained **188 duplicate full-length hits**: two full-length hits on the same chromosome copy starting within 1 kb of each other. The reference had none at 100 kb. Duplicates come from the overlap between neighbouring chunks, so smaller chunks produce more of them. A duplicate participant hit can become a false "Insertion": the first copy pairs with the reference hit, and the second has no partner left.
+
+Duncan's original `-minScore=5500` filter gives the same count at every chunk size (see above), and he found 5 Mb stable. So the run was restarted at **`chunk_length=5000000`**, which has about 50 times fewer chunk boundaries.
+
+Steps taken:
+
+```bash
+# 1. stop the run (needed pkill -9 for the last few processes)
+pkill -9 -f "count_reps.sh"; pkill -9 -f "samtools consensus"; pkill -9 -f "hervs/M19503.fa"
+ps aux | grep -cE "[c]ount_reps|[s]amtools consensus|[h]ervs/M19503"     # 0
+# 2. move the 100 kb outputs aside (nothing deleted). Genome files of finished participants stay in data/ and are reused
+mkdir -p old_100kb/data_partial
+for d in data/*; do id=$(basename "$d"); grep -qx "$id" participant_completed || mv "$d" old_100kb/data_partial/; done
+mv results output participant_completed ref_wholegenome.log participants.log old_100kb/
+rm -f *_soft.sam *_hard.sam *_hard.bam *_hard.bam.bai
+# 3. restart: the "current run" command in "Participant runs" above
+```
+
+Duplicate check for finished participants. It works per chromosome copy, prints one total for all finished participants, and should be close to 0:
+
+```bash
+for id in $(grep -v '^ref$' participant_completed); do for f in output/$id/*/*.psl; do awk '$1/$11>0.9 && ($17-$16)<2*$11 {print $16}' "$f" | sort -n | awk '{if(NR>1 && $1-p<=1000) d++; p=$1} END{print d+0}'; done; done | awk '{s+=$1} END{print s+0}'
+```
+
+Check whether insertion calls sit next to a matched hit, which would suggest they are duplicates. It prints totals only:
+
+```bash
+for id in $(grep -v '^ref$' participant_completed); do
+  f=results/mismatches_only_$id.txt
+  awk 'NR==FNR {if ($1=="Match") m[$16" "$22]=m[$16" "$22]" "$18; next}
+       $1=="Insertion" {n++; split(m[$15" "$21], a, " "); for (i in a) if ((a[i]-$17)^2 <= 1000000) {d++; break}}
+       END {print n+0, d+0}' "$f" "$f"
+done | awk '{n+=$1; d+=$2} END {print "insertions:", n, " next_to_a_matched_hit:", d}'
+```
+
 ## Known issues in `count_reps.sh` (not changed)
 
-- **Possible duplicate hits:** overlapping chunks can report the same element twice. At 100 kb on hg38 there are no duplicate full-length hits, but participant genomes haven't been checked yet.
+- **Duplicate hits:** overlapping chunks can report the same element twice. At 100 kb this produced 188 duplicate full-length hits in the first batch of participants, though none in the reference. Use large chunks (5 Mb), and run the duplicate check above before summarising.
 - **Error message typo:** line 9 uses `$pariticipant_id`, so the "lrWGS not found" message prints a blank ID.
 - **Sex-chromosome check (line 270):** `[ $male = 1 ] && [ chrX ] || [ chrY ]` sends chrY to the male path even for females. It's harmless as long as female runs use `all_female_chromosomes.sh`, which has no chrY.
 
