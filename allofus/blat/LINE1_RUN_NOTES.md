@@ -289,9 +289,34 @@ for id in $(grep -v '^ref$' participant_completed); do
 done | awk '{n+=$1; d+=$2} END {print "insertions:", n, " next_to_a_matched_hit:", d}'
 ```
 
+## App restart and participants with two manifest rows (December 14, 2026)
+
+The Jupyter app restarted at about 15:03 UTC on December 14. That stops anything running inside the app, `nohup` included. By then most males were finished and no females had started. The participants that hadn't finished were listed, their partial files moved to `old_interrupted/`, and the run restarted. The reference didn't need to be re-run.
+
+```bash
+grep -vxFf participant_completed run_males.txt > remaining_males.txt
+mkdir -p old_interrupted
+for id in $(cat remaining_males.txt); do [ -d data/$id ] && mv data/$id old_interrupted/data_$id; [ -f results/mismatches_only_$id.txt ] && mv results/mismatches_only_$id.txt old_interrupted/; [ -d output/$id ] && mv output/$id old_interrupted/output_$id; done
+nohup sh -c 'export chunk_length=5000000 long_reads=1 doblat=1 delete_fasta=1 memlimit=10000000; . ./all_chromosomes.sh; export male=1; xargs -n 1 -P 4 ./count_reps.sh < remaining_males.txt; . ./all_female_chromosomes.sh; export male=0; xargs -n 1 -P 4 ./count_reps.sh < run_females.txt' > participants2.log 2>&1 &
+```
+
+**Two manifest rows.** A few participants, in both the male and female lists, have **two rows** in the v9 long-read manifest: the first with `NA` as the haplotype path, the second with the real path. `count_reps.sh` reads only the first matching row (`check_long_read_bam_exists`), so these participants fail with "lrWGS not found" even though they have data. `make_id_lists.py` accepts a participant if any row has a path, which is why they were in the run lists.
+
+For now these participants are not processed. Their IDs are saved inside the Workbench in `multi_row_first_NA.txt`, so they can be run separately later:
+
+```bash
+for id in $(cat run_males.txt run_females.txt); do awk -v p=$id '$1==p{n++; if(n==1) f=$8} END{if(n>1 && (f=="NA"||f=="")) print p}' ~/workspace/srwgs/v9/wgs/long_read/manifest.tsv; done > multi_row_first_NA.txt
+```
+
+Open questions for Duncan:
+
+- Why do some participants have two rows? It might be a re-sequenced or newer sample.
+- Should `check_long_read_bam_exists` skip `NA` rows? For example, add `&& $8 != "NA"` to its awk condition.
+
 ## Known issues in `count_reps.sh` (not changed)
 
 - **Duplicate hits:** overlapping chunks can report the same element twice. At 100 kb this produced 188 duplicate full-length hits in the first batch of participants, though none in the reference. Use large chunks (5 Mb), and run the duplicate check above before summarising.
+- **Two manifest rows:** only the first matching manifest row is read, so participants whose first row is `NA` are skipped. See above.
 - **Error message typo:** line 9 uses `$pariticipant_id`, so the "lrWGS not found" message prints a blank ID.
 - **Sex-chromosome check (line 270):** `[ $male = 1 ] && [ chrX ] || [ chrY ]` sends chrY to the male path even for females. It's harmless as long as female runs use `all_female_chromosomes.sh`, which has no chrY.
 
