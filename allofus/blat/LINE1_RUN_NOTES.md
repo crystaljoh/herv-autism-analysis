@@ -101,6 +101,29 @@ What the table shows:
 
 **Chosen: `chunk_length=100000`.** The reference and the participants must use the same value.
 
+### Comparison with Duncan's original filter (`-minScore=5500`)
+
+Duncan's first version of `count_reps.sh` (commit `59fc83d`) passed `-minScore=5500` to BLAT. The current version doesn't. BLAT's score is roughly matching bases + repMatches/2 − mismatches − query gaps − target gaps. That is stricter than the 90% threshold in `find_matches_with_offsets.awk`, which looks at matching bases only. For the 6,061 bp M19503 query, 90% is about 5,455 matching bases.
+
+Same chr22 benchmark files, counted both ways:
+
+| chunk_length | >90% matching bases (current) | BLAT score ≥ 5500 (original) |
+|---|---|---|
+| 10 Mb – 1 Mb | 15 | 8 |
+| 500 kb | 16 | 8 |
+| 250 kb | 20 | 8 |
+| 100 kb / 50 kb | 21 | 8 |
+
+- With the score filter, the count is the same at every chunk size. That matches Duncan's observation of stability at 5 Mb (he saw 7).
+- The extra copies recovered at small chunk sizes all lie between the two filters: more than 90% aligned, but with enough mismatches or gaps to score below 5,500. They are slightly more diverged copies.
+- Each Insertion, Deletion and Match line in the results keeps PSL fields 1–18, so the score filter can be applied afterwards and the results reported both ways without re-running. Which filter to use is an open question for Prof. Forough.
+
+```bash
+for d in 10Mb 5000000 2000000 1000000 500000 250000 100000 50000; do
+  awk -v d=$d '{s=$1+int($3/2)-$2-$5-$7; if(s>=5500)n++} END{print d, "score>=5500:", n+0}' benchmark/$d/*.psl
+done
+```
+
 Benchmark commands (a single loop equivalent to the separate runs done on the day), run from the LINE-1 folder:
 
 ```bash
@@ -220,6 +243,13 @@ If the run is interrupted, remove the IDs already in `participant_completed` fro
 2. Is a 50-person, sex-proportional control sample enough, or should it be larger or matched on age or ancestry?
 3. Should participants excluded by sex at birth be included later, using sex inferred from chrY coverage?
 4. Should the non-ASD group also exclude other neurodevelopmental diagnoses, such as intellectual disability or ADHD?
+
+Duncan's answers (December 13, 2026):
+
+1. His original LINE-1 runs used `-minScore=5500`, which also skips truncated copies, and he thinks something like that is appropriate. Whether to count truncated LINE-1s: ask Prof. Forough.
+2. The larger the sample the better, and matching on other characteristics where possible is worthwhile.
+3. Inferring sex: his notes mention `samtools idxstats` (per-chromosome read counts from the BAM index).
+4. Excluding other neurodevelopmental diagnoses: ask Prof. Forough.
 
 ## Known issues in `count_reps.sh` (not changed)
 
