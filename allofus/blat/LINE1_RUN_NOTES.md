@@ -1,0 +1,226 @@
+# LINE-1 long-read run notes (December 13, 2026)
+
+Record of the first LINE-1 run with `count_reps.sh`: settings, decisions, and the exact commands, so the run can be reproduced. No participant IDs or participant counts are recorded here. Those stay inside the All of Us Workbench.
+
+## Goal
+
+Repeat the long-read HERV workflow (September–October 2026) for LINE-1, following Duncan's instructions:
+
+- use `count_reps.sh` instead of `participant_lr.sh`
+- test different `chunk_length` values
+- use a larger or different cohort than the original 20 participants
+
+## Environment
+
+- Workspace: Autism Team (Copy), JupyterLab app
+- Machine: n1-highmem-8 (8 CPUs, ~50 GiB RAM), 500 GB data disk
+- samtools / HTSlib 1.24
+- Scripts: this repository at commit `dc241df`, unchanged
+
+## Working directory
+
+The LINE-1 run uses a **separate copy** of this folder:
+
+```
+~/line1_runs/line1_10Mb_LT7egF/allofus/blat
+```
+
+It contains only `M19503.fa` in `hervs/`. Running LINE-1 in the original `~/repos/Autism_Github/allofus/blat` would mix it with the HERV results, for three reasons:
+
+- `count_reps.sh` appends to `results/mismatches_only_<id>.txt`, the same file name `participant_lr.sh` used for HERVs.
+- `process_mismatches.sh` summarises every `results/mismatches_only*` file it finds.
+- `count_reps.sh` searches for every file in `hervs/`, so all the HERVs would run again.
+
+Confirm the copied scripts match the repository (no output means they match):
+
+```bash
+diff -q count_reps.sh ~/repos/Autism_Github/allofus/blat/count_reps.sh
+```
+
+Reuse the hg38 files already downloaded for the HERV work (copies only files that aren't already there):
+
+```bash
+cp -n ~/repos/Autism_Github/allofus/blat/hg38/* hg38/
+```
+
+## Problem: Workbench CLI could not mount resources
+
+### Symptom
+
+Every `wb` command failed, including `wb auth status`, `wb resource mount` and `wb resource mount --id=srwgs`, with:
+
+```
+java.io.StreamCorruptedException: invalid stream header: 00000000
+  ... bio.terra.cli.cloud.auth.Oauth.getCredentialStore
+```
+
+`~/workspace/srwgs` and `~/workspace/shared_files` were missing. Restarting the app didn't help, because buckets are mounted by the CLI at startup. `gsutil` still worked, so the app's Google login was fine and only the CLI's local credential cache was broken.
+
+### Diagnosis (read-only)
+
+```bash
+od -An -tx1 -N4 ~/.workbench/AppDefaultCredentialStore     # printed: 00 00 00 00 (a valid file starts with ac ed 00 05)
+tr -d '\0' < ~/.workbench/AppDefaultCredentialStore | wc -c   # printed: 0  -> the whole file is zero bytes
+df -h ~                                                       # disk was not full
+```
+
+### Fix (reversible; no server-side change)
+
+```bash
+mv ~/.workbench/AppDefaultCredentialStore ~/.workbench/AppDefaultCredentialStore.corrupt.bak
+wb auth status          # -> LOGGED IN
+wb resource mount       # -> Successfully mounted workspace bucket resources.
+```
+
+To undo, move the `.bak` file back to its original name. This step isn't in the Workbench documentation. It was used because the file couldn't be read at all and is only a local cache. If it happens again and this doesn't fix it, contact Workbench support rather than editing other files under `~/.workbench`.
+
+Also from the Workbench docs: `wb resource mount` fails if `~/workspace` contains anything other than mounted resources.
+
+## Choosing chunk_length
+
+`count_reps.sh` searches each chromosome in chunks of `chunk_length`. Each chunk is extended by the query length, so neighbouring chunks overlap.
+
+Test: the hg38 reference only (public data), chr22, M19503 query. A hit counts as **full-length** if it passes the same filter `find_matches_with_offsets.awk` uses, `matches/qSize > 0.9` and `span < 2 × qSize`. "Distinct full-length" groups full-length hits that start within 1 kb of each other and counts each group once.
+
+| chunk_length | all hits | duplicate hits | full-length | distinct full-length | time (chr22) |
+|---|---|---|---|---|---|
+| 10,000,000 | 123 | 0 | 15 | 15 | ~4 s |
+| 5,000,000 | 225 | 0 | 15 | 15 | 4 s |
+| 2,000,000 | 433 | 0 | 15 | 15 | 4 s |
+| 1,000,000 | 520 | 0 | 15 | 15 | 5 s |
+| 500,000 | 618 | 0 | 16 | 16 | 9 s |
+| 250,000 | 660 | 4 | 20 | 20 | 14 s |
+| 100,000 | 637 | 18 | 21 | 21 | 28 s |
+| 50,000 | n/a | n/a | n/a | 21 | ~1 min |
+
+What the table shows:
+
+- Smaller chunks recover more full-length copies, and the count levels off at 100 kb.
+- Possible explanation, not verified: BLAT ignores sequence fragments that occur too many times in the region it searches, so smaller regions let it find more copies of a common repeat like LINE-1.
+- Duplicate hits caused by chunk overlap appear at 250 kb and below. On chr22 they are all partial hits below the 90% threshold. `find_matches_with_offsets.awk` only reports full-length hits as insertions or deletions, so these duplicates don't affect the calls.
+
+**Chosen: `chunk_length=100000`.** The reference and the participants must use the same value.
+
+Benchmark commands (a single loop equivalent to the separate runs done on the day), run from the LINE-1 folder:
+
+```bash
+export chromosomes="chr22" long_reads=1 doblat=1 delete_fasta=1 memlimit=10000000
+for cl in 5000000 2000000 1000000 500000 250000 100000 50000; do
+  export chunk_length=$cl; mkdir -p benchmark/$cl
+  ./count_reps.sh ref > benchmark/$cl/run.log 2>&1
+  cp output/ref/ref_chr22_M19503.fa.psl benchmark/$cl/
+done
+# distinct full-length hits per chunk size
+for d in benchmark/*/; do
+  awk '$1/$11>0.9 && ($17-$16)<2*$11' $d/*.psl | sort -k16,16n | awk -v d=$d '{if(NR==1||$16-p>1000)c++; p=$16} END{print d, c+0}'
+done
+```
+
+## Whole-genome reference
+
+```bash
+source ./all_chromosomes.sh
+export chunk_length=100000 male=1 long_reads=1 doblat=1 delete_fasta=1 memlimit=10000000
+nohup ./count_reps.sh ref > ref_wholegenome.log 2>&1 &
+```
+
+Result: all 24 chromosomes processed. hg38 contains **3,927 full-length LINE-1 copies** (M19503, >90%), and the de-duplicated count is the same 3,927, so there are no duplicate full-length hits.
+
+```bash
+cat output/ref/*.psl | awk '$1/$11>0.9 && ($17-$16)<2*$11' | wc -l
+cat output/ref/*.psl | awk '$1/$11>0.9 && ($17-$16)<2*$11' | sort -k14,14 -k16,16n \
+  | awk '{if(NR==1||$14!=c||$16-p>1000)n++; c=$14; p=$16} END{print n}'
+```
+
+## Cohorts
+
+Built in the Workbench Data Explorer:
+
+- **ASD:** condition = any autism diagnosis code (autism spectrum disorder, infantile autism, Asperger's disorder, and the related codes), AND Long Read WGS.
+- **non-ASD:** those same autism codes excluded, AND Long Read WGS.
+
+For each cohort, a data snapshot was saved with person data only, as CSV, unzipped, to a new bucket:
+
+- `ASD_lr_person`
+- `nonASD_lr_person`
+
+Then run `wb resource mount`.
+
+Snapshot columns: `person_id`, `sex_at_birth` (numeric concept codes) and `T_DISP_sex_at_birth` (text labels). Code-to-label mapping, checked in the data:
+
+| code | label |
+|---|---|
+| 45880669 | Male |
+| 45878463 | Female |
+| 1585849 | None Of These |
+| 1177221 | I prefer not to answer |
+| 46273637 | Intersex |
+| 903096 | Skip |
+
+Use the label column, not the codes.
+
+## Participant ID lists: `make_id_lists.py`
+
+The script reads both snapshots plus the long-read manifest and writes:
+
+- `ids_ASD_males.txt`
+- `ids_ASD_females.txt`
+- `ids_nonASD_males.txt`
+- `ids_nonASD_females.txt`
+
+On screen it prints counts only, never IDs. Rules:
+
+- **Sex:** only `T_DISP_sex_at_birth` of Male or Female is kept. The pipeline's `male` setting is either/or, so Intersex, None Of These, I prefer not to answer and Skip are excluded.
+- **Long-read data:** only participants whose v9 long-read manifest entry has a haplotype path (field 8 not empty or NA) are kept. That's the same check `count_reps.sh` makes. A noticeable number of cohort members had no such entry.
+- **Non-ASD sample:** a random sample (seed 42) of `NONASD_TOTAL` participants, split between males and females in the same proportion as the ASD group. Anyone in both cohorts is removed from the non-ASD pool. Without `NONASD_TOTAL`, the script samples `RATIO` non-ASD per ASD participant instead (default 1).
+
+```bash
+cp ~/repos/Autism_Github/allofus/blat/make_id_lists.py .   # once this branch is merged and pulled
+NONASD_TOTAL=50 python3 make_id_lists.py
+cat ids_nonASD_*.txt | wc -l      # 50
+```
+
+Don't copy the printed counts outside the Workbench. Counts from 1 to 19 can't be shared under All of Us rules.
+
+## Participant runs
+
+The run lists alternate ASD and non-ASD, so partial results always include both groups:
+
+```bash
+paste -d'\n' ids_ASD_males.txt ids_nonASD_males.txt | grep -v '^$' > run_males.txt
+paste -d'\n' ids_ASD_females.txt ids_nonASD_females.txt | grep -v '^$' > run_females.txt
+```
+
+Males run first, then females, 4 at a time. Memory is capped at 10 GB each, so the worst case is 40 of ~50 GiB.
+
+```bash
+nohup sh -c 'export chunk_length=100000 long_reads=1 doblat=1 delete_fasta=1 memlimit=10000000; . ./all_chromosomes.sh; export male=1; xargs -n 1 -P 4 ./count_reps.sh < run_males.txt; . ./all_female_chromosomes.sh; export male=0; xargs -n 1 -P 4 ./count_reps.sh < run_females.txt' > participants.log 2>&1 &
+```
+
+Monitoring (read-only):
+
+```bash
+ps aux | grep -c "[c]ount_reps.sh"                    # 6 = 4 participants + 2 helper processes
+wc -l < participant_completed 2>/dev/null || echo 0   # participants finished so far
+```
+
+If the run is interrupted, remove the IDs already in `participant_completed` from the run lists and start it again, as described in the README.
+
+## Open questions (sent to Duncan, December 13, 2026)
+
+1. Should we count only near-full-length copies (>90%), or also look at 5′-truncated copies?
+2. Is a 50-person, sex-proportional control sample enough, or should it be larger or matched on age or ancestry?
+3. Should participants excluded by sex at birth be included later, using sex inferred from chrY coverage?
+4. Should the non-ASD group also exclude other neurodevelopmental diagnoses, such as intellectual disability or ADHD?
+
+## Known issues in `count_reps.sh` (not changed)
+
+- **Possible duplicate hits:** overlapping chunks can report the same element twice. At 100 kb on hg38 there are no duplicate full-length hits, but participant genomes haven't been checked yet.
+- **Error message typo:** line 9 uses `$pariticipant_id`, so the "lrWGS not found" message prints a blank ID.
+- **Sex-chromosome check (line 270):** `[ $male = 1 ] && [ chrX ] || [ chrY ]` sends chrY to the male path even for females. It's harmless as long as female runs use `all_female_chromosomes.sh`, which has no chrY.
+
+## Next steps
+
+- Time the first finished participants, then decide whether a larger machine is worth it.
+- When the runs finish, summarise with `./process_mismatches.sh` inside the Workbench, and share only aggregate numbers of 20 or more.
+- Spot-check some insertion and deletion calls with `examine_insertion.sh` and `examine_deletion.sh`.
