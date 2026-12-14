@@ -201,10 +201,18 @@ Monitoring (read-only):
 
 ```bash
 ps aux | grep -c "[c]ount_reps.sh"                    # 6 = 4 participants + 2 helper processes
-wc -l < participant_completed 2>/dev/null || echo 0   # participants finished so far
+grep -vc '^ref$' participant_completed                 # participants finished so far
 ```
 
-If the run is interrupted, remove the IDs already in `participant_completed` from the run lists and start it again, as described in the README.
+`count_reps.sh` adds a line to `participant_completed` at the end of **every** run, reference runs included, which add the line `ref`. So don't count lines with `wc -l`; that also counts the 9 reference runs done on December 13. Use the `grep -v '^ref$'` version above.
+
+Once participants start finishing, check that each one produced matches. This should print 0:
+
+```bash
+for id in $(grep -v '^ref$' participant_completed); do grep -q "^Match" results/mismatches_only_$id.txt 2>/dev/null || echo x; done | wc -l
+```
+
+If the run is interrupted, remove the IDs already in `participant_completed` from the run lists and start it again, as described in the README. Participants that were partway through also need their partial files cleared first, because `count_reps.sh` appends to `results/mismatches_only_<id>.txt` and reuses any genome file already in `data/<id>/`.
 
 ## Open questions (sent to Duncan, December 13, 2026)
 
