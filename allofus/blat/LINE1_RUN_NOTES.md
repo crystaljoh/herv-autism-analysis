@@ -313,6 +313,44 @@ Open questions for Duncan:
 - Why do some participants have two rows? It might be a re-sequenced or newer sample.
 - Should `check_long_read_bam_exists` skip `NA` rows? For example, add `&& $8 != "NA"` to its awk condition.
 
+## First results (December 15, 2026)
+
+The 5 Mb run finished for every participant except the few with two manifest rows (see above). Those fail with "lrWGS not found", which is why `xargs` ended with "Exit 123". No other errors appeared in the log: "Did not find", "Skipping blat", "Killed" and "rror" were all 0. Every finished participant has at least one Match.
+
+**Duplicates at 5 Mb.** There are 50 duplicate full-length hits across all finished participants, against 188 from only 4 participants at 100 kb. All 50 start within 7 kb after a multiple of 5 Mb, so they all come from chunk overlaps, and none are elsewhere. None became a false insertion call: 0 of 21,999 insertion calls sit next to a matched hit. Checks used:
+
+```bash
+# duplicates at a chunk boundary vs elsewhere
+for id in $(grep -v '^ref$' participant_completed); do for f in output/$id/*/*.psl; do awk '$1/$11>0.9 && ($17-$16)<2*$11 {print $16}' "$f" | sort -n | awk '{if(NR>1 && $1-p<=1000){ if($1%5000000<7000) b++; else o++ } p=$1} END{print b+0, o+0}'; done; done | awk '{b+=$1; o+=$2} END{print "at_chunk_boundary:", b, " elsewhere:", o}'
+```
+
+**Summary.** `process_mismatches.sh` writes `mismatches.txt`. That file lists participant IDs and per-participant counts, so it stays in the Workbench and shouldn't be printed. Only the totals were looked at:
+
+```bash
+[ -e mismatches.txt ] && echo "mismatches.txt already exists, not overwriting" || ./process_mismatches.sh
+grep "Distinct" mismatches.txt; grep -E "^(Insertions|Deletions) " mismatches.txt
+```
+
+| | Calls (all haplotypes) | Distinct events |
+|---|---|---|
+| Insertions | 21,999 | 2,593 |
+| Deletions | n/a | 951 |
+
+**ASD vs non-ASD (descriptive only, no statistical test yet).** These are mean calls per finished participant, with both haplotypes counted:
+
+| Group | Mean insertions | Mean deletions |
+|---|---|---|
+| ASD | 257.3 | 259.1 |
+| non-ASD | 271.0 | 262.0 |
+
+Group sizes are left out here, because together with the planned sizes they would reveal how many participants were skipped, which is a count under 20. The command counts only participants in `participant_completed`. A first version also counted the skipped participants, whose results files are empty, and that lowered the means.
+
+```bash
+for g in ASD nonASD; do cat ids_${g}_males.txt ids_${g}_females.txt | while read id; do f=results/mismatches_only_$id.txt; grep -qx "$id" participant_completed && [ -f "$f" ] && echo "$(grep -c '^Insertion' $f) $(grep -c '^Deletion' $f)"; done | awk -v g=$g '{n++; i+=$1; d+=$2} END{printf "%s n=%d mean_insertions=%.1f mean_deletions=%.1f\n", g, n, i/n, d/n}'; done
+```
+
+**Caution.** About 250 full-length insertions and 250 deletions per participant seems high to me. Some of these calls may be artifacts rather than real differences. For example, the same element might be counted more than once, or an element might be missing because of gaps in the haplotype assemblies. This hasn't been checked. It should be looked at with Duncan, and with `examine_insertion.sh` and `examine_deletion.sh`, before the ASD and non-ASD numbers are interpreted.
+
 ## Known issues in `count_reps.sh` (not changed)
 
 - **Duplicate hits:** overlapping chunks can report the same element twice. At 100 kb this produced 188 duplicate full-length hits in the first batch of participants, though none in the reference. Use large chunks (5 Mb), and run the duplicate check above before summarising.
@@ -322,6 +360,8 @@ Open questions for Duncan:
 
 ## Next steps
 
-- Time the first finished participants, then decide whether a larger machine is worth it.
-- When the runs finish, summarise with `./process_mismatches.sh` inside the Workbench, and share only aggregate numbers of 20 or more.
+- Ask Duncan whether about 250 insertions and 250 deletions per participant is plausible, or points to artifacts.
 - Spot-check some insertion and deletion calls with `examine_insertion.sh` and `examine_deletion.sh`.
+- Optionally, re-summarise with only hits of BLAT score 5500 or more (Duncan's original filter).
+- Run the participants with two manifest rows once Duncan decides how the script should handle them.
+- Once the calls look trustworthy, test ASD vs non-ASD statistically, taking sex into account. Share only aggregate numbers of 20 or more.
